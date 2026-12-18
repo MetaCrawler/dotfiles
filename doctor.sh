@@ -98,6 +98,20 @@ if [[ -f /.dockerenv && -d /workspaces ]]; then
   fi
 else
   ok "Host-/WSL-Modus erkannt"
+
+  # Der Wrapper nuetzt nur, wenn er in der PATH-Reihenfolge vor der echten CLI
+  # liegt. Wird er verdeckt, faellt das sonst erst beim naechsten fehlgeschlagenen
+  # `devcontainer exec` auf.
+  if [[ -x "$HOME/.devcontainers/bin/devcontainer" ]]; then
+    check_link "$HOME/.local/bin/devcontainer" "$DOTFILES/wsl/bin/devcontainer"
+
+    resolved="$(zsh -ic 'command -v devcontainer' 2>/dev/null | tail -n 1)"
+    if [[ "$resolved" == "$HOME/.local/bin/devcontainer" ]]; then
+      ok "devcontainer-Wrapper liegt im PATH vor der CLI"
+    else
+      fail "devcontainer in zsh ist ${resolved:-<nicht gefunden>}, erwartet $HOME/.local/bin/devcontainer"
+    fi
+  fi
 fi
 
 if ((failures > 0)); then
