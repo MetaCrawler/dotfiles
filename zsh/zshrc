@@ -79,5 +79,10 @@ source "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
 # VS Code Remote-Container: Shell-Integration laden, wenn verfügbar.
 [[ "$TERM_PROGRAM" == "vscode" ]] && . "$(code --locate-shell-integration-path zsh)"
 
-# Export devcontainers
-export PATH="$HOME/.devcontainers/bin:$PATH"
+# ── Dev Containers CLI ──
+# Reihenfolge ist entscheidend: In ~/.local/bin liegt der Wrapper, der
+# `devcontainer exec` an den tatsächlich laufenden Container bindet. Steht die
+# echte CLI aus ~/.devcontainers/bin davor, greift der Wrapper nie.
+typeset -U path PATH
+[[ -d "$HOME/.devcontainers/bin" ]] && path=("$HOME/.devcontainers/bin" $path)
+[[ -d "$HOME/.local/bin" ]] && path=("$HOME/.local/bin" $path)

@@ -48,6 +48,34 @@ VS Code Dev Containers klont dieses Repository über die User Settings nach
 - Persoenliche Skills und Agents werden konfliktgeschuetzt kopiert; Rules und
   Hook-Skripte werden pro Eintrag nach `~/.claude` verlinkt. Bestehende fremde
   Inhalte werden dabei niemals automatisch ersetzt.
+- Auf Hosts mit der gebuendelten Dev Containers CLI wird zusaetzlich
+  `wsl/bin/devcontainer` nach `~/.local/bin` verlinkt (siehe unten).
+
+## devcontainer-Wrapper fuer WSL2
+
+Die VS-Code-Erweiterung "Dev Containers" laeuft unter Windows und beschriftet
+den Container, den sie startet, mit einem Windows-UNC-Pfad:
+
+```
+devcontainer.local_folder=\\wsl.localhost\Ubuntu-22.04\home\user\projekt
+```
+
+Die CLI in der WSL-Distribution sucht denselben Container ueber den POSIX-Pfad
+`/home/user/projekt`. Beide Schreibweisen treffen sich nie. `devcontainer exec`
+findet deshalb entweder gar nichts oder einen alten, gestoppten Container, der
+das POSIX-Label noch traegt, und bricht ab mit `container <id> is not running` —
+obwohl `devcontainer up` unmittelbar davor erfolgreich war.
+
+`devcontainer.config_file` schreiben beide Seiten als POSIX-Pfad. Der Wrapper
+`wsl/bin/devcontainer` loest den laufenden Container darueber selbst auf und
+bindet `exec` per `--container-id` fest daran. Alle anderen Unterbefehle gehen
+unveraendert durch, ebenso Aufrufe mit eigenem `--container-id` oder
+`--id-label`. `DEVCONTAINER_SHIM_DEBUG=1` zeigt die Aufloesung.
+
+Damit der Wrapper greift, muss `~/.local/bin` im PATH **vor**
+`~/.devcontainers/bin` liegen. Genau das stellt der PATH-Block am Ende von
+`zsh/zshrc` sicher; ein spaeteres `export PATH="$HOME/.devcontainers/bin:$PATH"`
+in `~/.zshrc.local` wuerde den Wrapper wieder unwirksam machen.
 
 ## Portable Claude-Erweiterungen
 

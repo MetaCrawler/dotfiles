@@ -282,6 +282,14 @@ if ! git config user.email >/dev/null 2>&1; then
   warn "keine Git-Identität: user.name/user.email in ~/.claude/.gitconfig.local eintragen (siehe README)"
 fi
 
+# Der devcontainer-Wrapper gehoert auf den Host neben die echte CLI, nicht in
+# den Container. Ohne die gebuendelte CLI unter ~/.devcontainers waere er nur
+# ein kaputter Platzhalter fuer eine anders installierte CLI.
+if ! is_devcontainer && [[ -x "$HOME/.devcontainers/bin/devcontainer" ]]; then
+  mkdir -p "$HOME/.local/bin"
+  link_file "$DOTFILES/wsl/bin/devcontainer" "$HOME/.local/bin/devcontainer"
+fi
+
 if command -v claude >/dev/null 2>&1; then
   if ! claude_extensions_preflight "$DOTFILES/claude" "$HOME/.claude"; then
     die "Claude-Erweiterungen enthalten Konflikte oder unsichere Quellen."

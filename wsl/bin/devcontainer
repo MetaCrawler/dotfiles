@@ -1,0 +1,163 @@
+#!/bin/sh
+# Wrapper um die Dev Containers CLI auf WSL2-Hosts.
+#
+# Die VS-Code-Erweiterung "Dev Containers" laeuft unter Windows und beschriftet
+# den Container, den sie startet, mit einem Windows-UNC-Pfad:
+#
+#   devcontainer.local_folder=\\wsl.localhost\Ubuntu-22.04\home\user\projekt
+#
+# Die CLI in der WSL-Distribution sucht denselben Container ueber den
+# POSIX-Pfad:
+#
+#   devcontainer.local_folder=/home/user/projekt
+#
+# Beide Schreibweisen treffen sich nie. `devcontainer exec` findet deshalb
+# entweder gar nichts oder einen alten, gestoppten Container, der das
+# POSIX-Label noch traegt, und bricht ab mit
+#
+#   Error response from daemon: container <id> is not running
+#
+# devcontainer.config_file wird von beiden Seiten als POSIX-Pfad geschrieben.
+# Dieser Wrapper loest den laufenden Container darueber selbst auf und bindet
+# `exec` per --container-id fest daran. DEVCONTAINER_SHIM_DEBUG=1 zeigt, was
+# aufgeloest wurde.
+
+set -eu
+
+real_cli="$HOME/.devcontainers/bin/devcontainer"
+
+if [ ! -x "$real_cli" ]; then
+  printf 'devcontainer wrapper: CLI nicht gefunden: %s\n' "$real_cli" >&2
+  exit 127
+fi
+
+debug() {
+  [ "${DEVCONTAINER_SHIM_DEBUG:-0}" = "1" ] || return 0
+  printf 'devcontainer-shim: %s\n' "$*" >&2
+}
+
+# Nur Unterbefehle, die einen bestehenden Container adressieren, brauchen die
+# Aufloesung. Alles andere (up, build, down, features, ...) geht unveraendert
+# durch.
+case "${1-}" in
+  exec|run-user-commands) subcommand="$1" ;;
+  *) exec "$real_cli" "$@" ;;
+esac
+shift
+
+workspace=""
+config=""
+expect=""
+explicit_selector=0
+
+for arg in "$@"; do
+  if [ -n "$expect" ]; then
+    case "$expect" in
+      workspace) workspace="$arg" ;;
+      config) config="$arg" ;;
+    esac
+    expect=""
+    continue
+  fi
+
+  case "$arg" in
+    --workspace-folder) expect="workspace" ;;
+    --workspace-folder=*) workspace="${arg#*=}" ;;
+    --config) expect="config" ;;
+    --config=*) config="${arg#*=}" ;;
+    --container-id|--id-label)
+      explicit_selector=1
+      expect="selector"
+      ;;
+    --container-id=*|--id-label=*|--override-config|--override-config=*)
+      explicit_selector=1
+      ;;
+  esac
+done
+
+# Wer den Container selbst benennt, bekommt genau das.
+if [ "$explicit_selector" -eq 1 ]; then
+  debug "expliziter Selektor angegeben, keine Aufloesung"
+  exec "$real_cli" "$subcommand" "$@"
+fi
+
+[ -n "$workspace" ] || workspace="$PWD"
+workspace="$(realpath "$workspace")"
+
+if [ -n "$config" ]; then
+  config="$(realpath "$config")"
+elif [ -f "$workspace/.devcontainer/devcontainer.json" ]; then
+  config="$workspace/.devcontainer/devcontainer.json"
+elif [ -f "$workspace/.devcontainer.json" ]; then
+  config="$workspace/.devcontainer.json"
+fi
+
+if [ -z "$config" ]; then
+  debug "keine devcontainer.json unter $workspace gefunden"
+  exec "$real_cli" "$subcommand" "$@"
+fi
+
+debug "workspace=$workspace config=$config"
+
+# Die UNC-Schreibweisen, unter denen Windows denselben Ordner sieht.
+windows_spellings() {
+  distro="${WSL_DISTRO_NAME:-}"
+  [ -n "$distro" ] || return 0
+  backslashed="$(printf '%s' "$1" | tr '/' '\\')"
+  printf '%s\n' "\\\\wsl.localhost\\${distro}${backslashed}"
+  printf '%s\n' "\\\\wsl\$\\${distro}${backslashed}"
+}
+
+# Gibt die Id des laufenden Containers aus, der zu dieser devcontainer.json
+# gehoert, oder nichts.
+resolve_running_container() {
+  command -v docker >/dev/null 2>&1 || return 0
+
+  ids="$(docker ps -q --no-trunc --filter "label=devcontainer.config_file=$config" 2>/dev/null)" || return 0
+  [ -n "$ids" ] || return 0
+
+  if [ "$(printf '%s\n' "$ids" | wc -l)" -eq 1 ]; then
+    printf '%s\n' "$ids"
+    return 0
+  fi
+
+  # Mehrere laufende Container beanspruchen dieselbe Konfiguration. Ueber das
+  # Ordner-Label entscheiden, in POSIX- wie in Windows-Schreibweise.
+  wanted="$(printf '%s\n' "$workspace"; windows_spellings "$workspace")"
+  for id in $ids; do
+    label="$(docker inspect -f '{{index .Config.Labels "devcontainer.local_folder"}}' "$id" 2>/dev/null)" || continue
+    if printf '%s\n' "$wanted" | grep -Fxq -- "$label"; then
+      printf '%s\n' "$id"
+      return 0
+    fi
+  done
+
+  first="$(printf '%s\n' "$ids" | head -n 1)"
+  printf 'devcontainer wrapper: mehrere laufende Container fuer %s, nehme %s\n' \
+    "$config" "$(printf '%s' "$first" | cut -c1-12)" >&2
+  printf '%s\n' "$first"
+}
+
+container_id="$(resolve_running_container)"
+
+if [ -n "$container_id" ]; then
+  debug "container_id=$container_id"
+  exec "$real_cli" "$subcommand" --container-id "$container_id" "$@"
+fi
+
+# Kein laufender Container. Gibt es einen gestoppten zu dieser Konfiguration,
+# ist die Lage eindeutig: Der Container muss erst hochgefahren werden. Die CLI
+# wuerde hier nur einen Stacktrace ueber einen nicht laufenden Container
+# ausgeben.
+if command -v docker >/dev/null 2>&1 &&
+   [ -n "$(docker ps -aq --filter "label=devcontainer.config_file=$config" 2>/dev/null)" ]; then
+  printf 'devcontainer wrapper: kein laufender Container fuer %s\n' "$config" >&2
+  printf 'Zuerst starten:  devcontainer up --workspace-folder %s\n' "$workspace" >&2
+  exit 1
+fi
+
+# Gar kein passender Container. Trotzdem ueber config_file statt ueber
+# local_folder suchen lassen, damit die CLI nicht auf einen fremden Container
+# mit POSIX-Label faellt.
+debug "kein passender Container, Rueckfall auf --id-label"
+exec "$real_cli" "$subcommand" --id-label "devcontainer.config_file=$config" "$@"
